@@ -297,48 +297,56 @@ if ref is None:
 # 7. INPUT DATASET
 # --------------------------------------------------
 
+
+# --------------------------------------------------
+# 7. INPUT DATASET
+# --------------------------------------------------
+
 st.divider()
 st.header("1. Upload Cybersecurity Logs")
 
-col1, col2 = st.columns(2)
+uploaded = st.file_uploader(
+    "Choose your CSV file",
+    type=["csv"],
+    key="main_upload",
+    help="Upload a cybersecurity log CSV file."
+)
 
-with col1:
-    uploaded = st.file_uploader(
-        "Upload Cyber Log CSV",
-        type=["csv"],
-        key="main_upload"
-    )
-
-with col2:
-    use_sample = st.checkbox(
-        "Use sample dataset instead",
-        value=False
-    )
+use_sample = st.checkbox("Use sample dataset instead")
 
 df = None
 
-try:
-    if use_sample:
-        sample_path = BASE_DIR / "sample_gaps.csv"
+if uploaded is not None:
+    try:
+        st.write("File selected:", uploaded.name)
+        st.write(
+            "File size:",
+            round(uploaded.size / (1024 * 1024), 2),
+            "MB"
+        )
 
-        if not sample_path.exists():
-            st.error(
-                "sample_gaps.csv was not found in the project folder."
-            )
-        else:
-            df = pd.read_csv(
-                sample_path,
-                skip_blank_lines=False
-            )
-
-            st.success("Sample dataset loaded successfully.")
-
-    elif uploaded is not None:
         df = read_csv_bytes(uploaded.getvalue())
-        st.success("Uploaded dataset loaded successfully.")
+        st.success("CSV uploaded and read successfully!")
 
-except Exception as e:
-    st.error(f"Could not read the CSV file: {e}")
+    except Exception as e:
+        st.error(f"File reading failed: {e}")
+
+elif use_sample:
+    sample_path = BASE_DIR / "sample_gaps.csv"
+
+    if sample_path.exists():
+        try:
+            df = pd.read_csv(sample_path)
+            st.success("Sample dataset loaded successfully!")
+        except Exception as e:
+            st.error(f"Sample loading failed: {e}")
+    else:
+        st.error("sample_gaps.csv not found.")
+
+if df is not None:
+    st.subheader("Dataset Preview")
+    st.write(f"Rows: {len(df)} | Columns: {len(df.columns)}")
+    st.dataframe(df.head(100), use_container_width=True)
 
 
 # --------------------------------------------------
