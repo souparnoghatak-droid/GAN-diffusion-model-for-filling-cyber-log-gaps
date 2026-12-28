@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 import pandas as pd
 import streamlit as st
 import torch
@@ -10,7 +11,8 @@ MAX_ROWS = 5000
 
 @st.cache_resource
 def get_model():
-    return load_model("model.pt")
+    model_path = Path(__file__).resolve().parent / "model.pt"
+    return load_model(str(model.path))
 
 
 st.title("Cyber Log Gap Filler")
@@ -25,8 +27,9 @@ st.caption("This model expects the columns: " + ", ".join(codec.required_columns
 uploaded = st.file_uploader("Log CSV", type="csv")
 use_sample = st.checkbox("Use the sample file instead")
 if use_sample:
-    with open("sample_gaps.csv", "rb") as f:
-        data = f.read()
+    sample_path = Path(__file__).resolve().parent / "sample_gaps.csv"
+    with open(sample_path, "rb") as f:
+    data = f.read()
     st.download_button("Download the sample file", data, "sample_gaps.csv", "text/csv")
 elif uploaded:
     data = uploaded.getvalue()
