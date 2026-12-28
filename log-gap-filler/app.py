@@ -29,7 +29,7 @@ use_sample = st.checkbox("Use the sample file instead")
 if use_sample:
     sample_path = Path(__file__).resolve().parent / "sample_gaps.csv"
     with open(sample_path, "rb") as f:
-    data = f.read()
+        data = f.read()
     st.download_button("Download the sample file", data, "sample_gaps.csv", "text/csv")
 elif uploaded:
     data = uploaded.getvalue()
