@@ -9,7 +9,7 @@ import torch
 
 from imputer import fill_gaps
 from model_registry import discover_models, find_compatible_models
-
+from dataset_adapter import detect_dataset
 
 # --------------------------------------------------
 # 1. PAGE CONFIGURATION
@@ -356,6 +356,38 @@ if df is not None:
 # --------------------------------------------------
 # 8. AUTOMATIC MODEL COMPATIBILITY
 # --------------------------------------------------
+# --------------------------------------------------
+# 8A. AUTOMATIC DATASET DETECTION
+# --------------------------------------------------
+
+st.subheader("Dataset Identification")
+
+if df is not None:
+
+    dataset_info = detect_dataset(df.columns)
+
+    if dataset_info["detected"]:
+
+        st.success(
+            f"Detected Dataset: {dataset_info['name']}"
+        )
+
+        st.caption(dataset_info["description"])
+
+    else:
+
+        st.warning(
+            "Unknown dataset format. "
+            "A custom dataset adapter may be required."
+        )
+
+        st.caption(dataset_info["description"])
+
+else:
+
+    st.info(
+        "Upload a CSV file to identify its dataset format."
+    )
 
 st.divider()
 
