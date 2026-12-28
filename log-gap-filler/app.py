@@ -12,7 +12,7 @@ MAX_ROWS = 5000
 @st.cache_resource
 def get_model():
     model_path = Path(__file__).resolve().parent / "model.pt"
-    return load_model(str(model.path))
+    return load_model(str(model_path))
 
 
 st.title("Cyber Log Gap Filler")
