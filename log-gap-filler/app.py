@@ -118,12 +118,24 @@ except Exception as e:
 # 4. HELPER FUNCTIONS
 # --------------------------------------------------
 
+# --------------------------------------------------
+# 4. HELPER FUNCTIONS
+# --------------------------------------------------
+
 def read_csv_bytes(data):
-    """Read a CSV file from uploaded bytes."""
-    return pd.read_csv(
+    """Read only the first 5000 rows from an uploaded CSV."""
+
+    df = pd.read_csv(
         io.BytesIO(data),
-        skip_blank_lines=False
+        skip_blank_lines=False,
+        nrows=MAX_ROWS,
+        low_memory=False
     )
+
+    # Remove extra spaces from column names
+    df.columns = df.columns.astype(str).str.strip()
+
+    return df
 
 
 def check_dataset(df, required_columns):
@@ -237,7 +249,6 @@ def numerical_metrics(original, reconstructed, columns, indices):
     rmse = float(np.sqrt(np.mean(errors ** 2)))
 
     return mae, rmse
-
 
 # --------------------------------------------------
 # 5. HEADER
