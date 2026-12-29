@@ -32,7 +32,6 @@ class SinEmb(nn.Module):
             / half
         )
         a = t.float()[:, None] * f[None]
-
         return torch.cat([a.sin(), a.cos()], -1)
 
 
@@ -46,7 +45,6 @@ def encoder(d, layers):
         norm_first=True,
         activation="gelu"
     )
-
     return nn.TransformerEncoder(
         layer,
         layers,
@@ -67,7 +65,6 @@ class Net(nn.Module):
 
     def __init__(self, n_in, n_out, d, layers):
         super().__init__()
-
         self.inp = nn.Linear(n_in, d)
         self.conv = local_conv(d)
         self.pos = nn.Parameter(
@@ -81,11 +78,9 @@ class Net(nn.Module):
 
     def body(self, x, extra=0):
         h = self.inp(x)
-
         h = h + self.conv(
             h.transpose(1, 2)
         ).transpose(1, 2)
-
         return self.out(
             self.enc(h + self.pos + extra)
         )
@@ -94,7 +89,6 @@ class Net(nn.Module):
 class Denoiser(Net):
     def __init__(self, D, d=128, layers=4):
         super().__init__(2 * D + 1, D, d, layers)
-
         self.temb = nn.Sequential(
             SinEmb(d),
             nn.Linear(d, 2 * d),
@@ -117,7 +111,6 @@ class Refiner(Net):
 
     def __init__(self, D, d=96):
         super().__init__(D + 1, D, d, 2)
-
         nn.init.zeros_(self.out[1].weight)
         nn.init.zeros_(self.out[1].bias)
 
@@ -146,32 +139,26 @@ class Discriminator(Net):
 
 def schedule(device="cpu"):
     betas = torch.linspace(
-        1e-4,
-        0.04,
-        T,
-        device=device
+        1e-4, 0.04, T, device=device
     )
-
     alphas = 1 - betas
-
-    return (
-        betas,
-        alphas,
-        torch.cumprod(alphas, 0)
-    )
+    return betas, alphas, torch.cumprod(alphas, 0)
 
 
 @torch.no_grad()
 def sample(den, x_true, m, n_samples=1):
-    """Generate reconstructed values for missing positions."""
+    """x_true: (B, L, D); m: 1 = missing."""
+
+    if n_samples < 1:
+        raise ValueError(
+            "n_samples must be at least 1."
+        )
 
     betas, alphas, abar = schedule(x_true.device)
-
     den.eval()
 
     mm = m[..., None]
     cond = x_true * (1 - mm)
-
     total = 0
 
     for _ in range(n_samples):
@@ -217,9 +204,7 @@ def cat_value(v):
 
     try:
         f = float(s)
-
         return str(int(f)) if f == int(f) else s
-
     except (ValueError, OverflowError):
         return s
 
@@ -252,7 +237,6 @@ class Codec:
 
     def __init__(self, cfg):
         self.__dict__.update(cfg)
-
         self.D = (
             sum(len(self.cats[c]) for c in self.cat_cols)
             + len(self.num_cols)
@@ -330,7 +314,6 @@ class Codec:
 
             if c == "log_dt" and self.time_col:
                 t = parse_time(df[self.time_col])
-
                 v = np.log1p(
                     t.diff()
                     .dt.total_seconds()
@@ -387,8 +370,7 @@ class Codec:
         )
 
         return np.concatenate(
-            parts,
-            1
+            parts, 1
         ).astype(np.float32)
 
 
@@ -434,16 +416,15 @@ def load_model(path):
 
 
 # --------------------------------------------------
-# 5. MEMORY-EFFICIENT WINDOW GENERATOR
+# 5. WINDOW GENERATION
 # --------------------------------------------------
 
 def iter_window_starts(total_rows):
     """
-    Generate 64-row window positions without storing
-    the complete list of window positions.
+    Generate non-overlapping 64-row windows plus a final
+    window when necessary.
 
-    The final window is included even when the dataset
-    length is not an exact multiple of 64.
+    The final window may overlap the previous window.
     """
 
     last_start = total_rows - L
@@ -455,23 +436,15 @@ def iter_window_starts(total_rows):
         (last_start // L) * L
     )
 
-    for start in range(0, last_regular + 1, L):
+    for start in range(
+        0,
+        last_regular + 1,
+        L
+    ):
         yield start
 
     if last_regular != last_start:
         yield last_start
-
-
-def count_active_windows(missing, total_rows):
-    """Count windows containing at least one missing row."""
-
-    count = 0
-
-    for start in iter_window_starts(total_rows):
-        if missing[start:start + L].any():
-            count += 1
-
-    return count
 
 
 # --------------------------------------------------
@@ -487,16 +460,13 @@ def fill_gaps(
     progress=None
 ):
     """
-    Fill blank values while preserving observed values
-    and original row order.
+    Reconstruct missing values in batches.
 
-    Windows are processed incrementally in batches.
+    Original observed values and row order are preserved.
+    Every missing row is reconstructed exactly once.
     """
 
-    # ----------------------------------------------
-    # A. Prepare dataset
-    # ----------------------------------------------
-
+    # A. Prepare input
     df = df.reset_index(drop=True).copy()
 
     df.columns = [
@@ -524,10 +494,7 @@ def fill_gaps(
             f"Need at least {L} rows, got {total_rows}."
         )
 
-    # ----------------------------------------------
-    # B. Identify missing rows
-    # ----------------------------------------------
-
+    # B. Find missing rows
     fields = (
         codec.cat_cols
         + [
@@ -570,53 +537,58 @@ def fill_gaps(
             "That is too little context to fill them."
         )
 
-    # ----------------------------------------------
-    # C. Encode dataset once
-    # ----------------------------------------------
-
+    # C. Encode input
     X = codec.encode(df)
 
-    # Reuse X as the reconstruction output.
-    # This avoids creating a second full-size matrix.
+    # Reuse encoded array for output
     out = X
 
-    # ----------------------------------------------
-    # D. Count active windows
-    # ----------------------------------------------
-
-    active_windows = count_active_windows(
-        missing,
-        total_rows
+    # Tracks rows already reconstructed
+    done = np.zeros(
+        total_rows,
+        dtype=bool
     )
 
-    if active_windows == 0:
+    # D. Find active windows
+    active_starts = (
+        start
+        for start in iter_window_starts(total_rows)
+        if missing[start:start + L].any()
+    )
+
+    # Process in batches
+    batch_starts = []
+    total_active = sum(
+        1 for start in active_starts
+    )
+
+    if total_active == 0:
         raise ValueError(
             "No reconstruction windows were found."
         )
 
-    # ----------------------------------------------
-    # E. Process windows incrementally
-    # ----------------------------------------------
-
-    batch_starts = []
-    completed_windows = 0
+    # Regenerate iterator after counting
+    active_starts = (
+        start
+        for start in iter_window_starts(total_rows)
+        if missing[start:start + L].any()
+    )
 
     den.eval()
 
     if ref is not None:
         ref.eval()
 
-    for start in iter_window_starts(total_rows):
+    completed = 0
 
-        if not missing[start:start + L].any():
-            continue
+    # E. Batch processing
+    for start in active_starts:
 
         batch_starts.append(start)
 
         if len(batch_starts) < WINDOW_BATCH_SIZE:
             continue
 
-        # Process current batch
         batch = batch_starts
 
         x = torch.from_numpy(
@@ -646,32 +618,33 @@ def fill_gaps(
 
         generated = y.cpu().numpy()
 
-        # Write only missing positions.
-        # Existing observed values remain unchanged.
         for s, window in zip(batch, generated):
 
             local_missing = missing[s:s + L]
+            already_filled = done[s:s + L]
 
-            out[s:s + L][local_missing] = (
-                window[local_missing]
+            take = (
+                local_missing
+                & ~already_filled
             )
 
-        completed_windows += len(batch)
+            out[s:s + L][take] = window[take]
+
+            done[s:s + L] |= take
+
+        completed += len(batch)
 
         if progress:
             progress(
                 min(
                     1.0,
-                    completed_windows / active_windows
+                    completed / total_active
                 )
             )
 
         batch_starts = []
 
-    # ----------------------------------------------
-    # F. Process final incomplete batch
-    # ----------------------------------------------
-
+    # F. Final incomplete batch
     if batch_starts:
 
         batch = batch_starts
@@ -706,25 +679,35 @@ def fill_gaps(
         for s, window in zip(batch, generated):
 
             local_missing = missing[s:s + L]
+            already_filled = done[s:s + L]
 
-            out[s:s + L][local_missing] = (
-                window[local_missing]
+            take = (
+                local_missing
+                & ~already_filled
             )
 
-        completed_windows += len(batch)
+            out[s:s + L][take] = window[take]
+
+            done[s:s + L] |= take
+
+        completed += len(batch)
 
         if progress:
             progress(
                 min(
                     1.0,
-                    completed_windows / active_windows
+                    completed / total_active
                 )
             )
 
-    # ----------------------------------------------
-    # G. Decode categorical features
-    # ----------------------------------------------
+    # G. Verify all missing rows were covered
+    if not np.all(done[missing]):
+        raise RuntimeError(
+            "Some missing rows were not reconstructed. "
+            "Please check the window coverage."
+        )
 
+    # H. Decode categorical features
     offset = 0
 
     for c in codec.cat_cols:
@@ -748,10 +731,7 @@ def fill_gaps(
 
         offset += n
 
-    # ----------------------------------------------
-    # H. Decode numerical features
-    # ----------------------------------------------
-
+    # I. Decode numerical features
     nums = (
         out[:, offset:]
         * np.array(codec.sd)
@@ -782,10 +762,7 @@ def fill_gaps(
         ):
             df[c] = df[c].astype("Int64")
 
-    # ----------------------------------------------
-    # I. Restore missing timestamps
-    # ----------------------------------------------
-
+    # J. Restore missing timestamps
     if codec.time_col:
 
         t = parse_time(
@@ -817,10 +794,7 @@ def fill_gaps(
 
         df[codec.time_col] = text
 
-    # ----------------------------------------------
-    # J. Mark reconstructed rows
-    # ----------------------------------------------
-
+    # K. Mark reconstructed rows
     df["synthetic"] = missing
 
     return df
