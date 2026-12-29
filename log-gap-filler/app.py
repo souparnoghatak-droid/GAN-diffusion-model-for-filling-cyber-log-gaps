@@ -11,6 +11,7 @@ from imputer import fill_gaps
 from model_registry import discover_models, find_compatible_models
 from dataset_adapter import detect_dataset
 
+
 # --------------------------------------------------
 # 1. PAGE CONFIGURATION
 # --------------------------------------------------
@@ -22,7 +23,13 @@ st.set_page_config(
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-MAX_ROWS = 5000
+
+# File-size safeguard, not a row-count restriction.
+MAX_UPLOAD_MB = 100
+
+# Evaluation is computationally expensive because it
+# reconstructs masked windows repeatedly.
+MAX_EVALUATION_ROWS = 5000
 
 
 # --------------------------------------------------
@@ -121,18 +128,58 @@ except Exception as e:
 # --------------------------------------------------
 
 def read_csv_bytes(data):
-    """Read an uploaded CSV file."""
+    """
+    Read the complete CSV file.
+
+    No fixed row limit is applied. File-size protection
+    is handled separately before reading the upload.
+    """
+
+    if not data:
+        raise ValueError("The uploaded CSV file is empty.")
 
     df = pd.read_csv(
         io.BytesIO(data),
         skip_blank_lines=False,
-        nrows=MAX_ROWS + 1,
         low_memory=False
     )
 
-    df.columns = df.columns.astype(str).str.strip()
+    if df.empty:
+        raise ValueError(
+            "The CSV contains no data rows."
+        )
+
+    df.columns = (
+        df.columns.astype(str).str.strip()
+    )
+
+    if df.columns.duplicated().any():
+        duplicates = (
+            df.columns[df.columns.duplicated()]
+            .tolist()
+        )
+
+        raise ValueError(
+            f"Duplicate column names found: {duplicates}"
+        )
 
     return df
+
+
+def check_upload_size(file_size):
+    """Check uploaded file size in bytes."""
+
+    size_mb = file_size / (1024 * 1024)
+
+    if size_mb > MAX_UPLOAD_MB:
+        return (
+            False,
+            f"File size is {size_mb:.2f} MB. "
+            f"The current application limit is "
+            f"{MAX_UPLOAD_MB} MB."
+        )
+
+    return True, ""
 
 
 def check_dataset(df, required_columns):
@@ -151,19 +198,20 @@ def check_dataset(df, required_columns):
         )
 
     if len(df) < 64:
-        return False, "The dataset must contain at least 64 rows."
-
-    if len(df) > MAX_ROWS:
         return (
             False,
-            f"Maximum allowed rows: {MAX_ROWS}. "
-            "Please upload a smaller dataset."
+            "The dataset must contain at least 64 rows."
         )
 
     return True, ""
 
 
-def categorical_accuracy(original, reconstructed, columns, indices):
+def categorical_accuracy(
+    original,
+    reconstructed,
+    columns,
+    indices
+):
     """Calculate categorical accuracy on hidden rows."""
 
     scores = []
@@ -191,7 +239,9 @@ def categorical_accuracy(original, reconstructed, columns, indices):
             continue
 
         scores.append(
-            float((actual[valid] == predicted[valid]).mean())
+            float(
+                (actual[valid] == predicted[valid]).mean()
+            )
         )
 
     if not scores:
@@ -200,7 +250,12 @@ def categorical_accuracy(original, reconstructed, columns, indices):
     return float(np.mean(scores))
 
 
-def numerical_metrics(original, reconstructed, columns, indices):
+def numerical_metrics(
+    original,
+    reconstructed,
+    columns,
+    indices
+):
     """Calculate numerical MAE and RMSE."""
 
     actual_values = []
@@ -226,19 +281,36 @@ def numerical_metrics(original, reconstructed, columns, indices):
         if valid.sum() == 0:
             continue
 
-        actual_values.extend(actual[valid].tolist())
-        predicted_values.extend(predicted[valid].tolist())
+        actual_values.extend(
+            actual[valid].tolist()
+        )
+
+        predicted_values.extend(
+            predicted[valid].tolist()
+        )
 
     if not actual_values:
         return None, None
 
-    actual_array = np.array(actual_values, dtype=float)
-    predicted_array = np.array(predicted_values, dtype=float)
+    actual_array = np.array(
+        actual_values,
+        dtype=float
+    )
+
+    predicted_array = np.array(
+        predicted_values,
+        dtype=float
+    )
 
     errors = actual_array - predicted_array
 
-    mae = float(np.mean(np.abs(errors)))
-    rmse = float(np.sqrt(np.mean(errors ** 2)))
+    mae = float(
+        np.mean(np.abs(errors))
+    )
+
+    rmse = float(
+        np.sqrt(np.mean(errors ** 2))
+    )
 
     return mae, rmse
 
@@ -277,30 +349,66 @@ uploaded = st.file_uploader(
     "Choose your CSV file",
     type=["csv"],
     key="main_upload",
-    help="Upload a cybersecurity log CSV file."
+    help=(
+        "Upload a cybersecurity log CSV file. "
+        "The application reads all rows, subject to its file-size limit."
+    )
 )
 
-use_sample = st.checkbox("Use sample dataset instead")
+use_sample = st.checkbox(
+    "Use sample dataset instead"
+)
 
 df = None
 
+
 if uploaded is not None:
 
-    try:
-        st.write("File selected:", uploaded.name)
+    st.write(
+        "File selected:",
+        uploaded.name
+    )
 
-        st.write(
-            "File size:",
-            round(uploaded.size / (1024 * 1024), 2),
-            "MB"
-        )
+    file_size_mb = (
+        uploaded.size / (1024 * 1024)
+    )
 
-        df = read_csv_bytes(uploaded.getvalue())
+    st.write(
+        "File size:",
+        f"{file_size_mb:.2f} MB"
+    )
 
-        st.success("CSV uploaded and read successfully!")
+    size_valid, size_message = check_upload_size(
+        uploaded.size
+    )
 
-    except Exception as e:
-        st.error(f"File reading failed: {e}")
+    if not size_valid:
+
+        st.error(size_message)
+
+    else:
+
+        try:
+
+            df = read_csv_bytes(
+                uploaded.getvalue()
+            )
+
+            st.success(
+                "CSV uploaded and read successfully!"
+            )
+
+            st.caption(
+                "The complete CSV has been loaded. "
+                "No row-count truncation was applied."
+            )
+
+        except Exception as e:
+
+            st.error(
+                f"File reading failed: {e}"
+            )
+
 
 elif use_sample:
 
@@ -309,20 +417,26 @@ elif use_sample:
     if sample_path.exists():
 
         try:
-            df = pd.read_csv(
-                sample_path,
-                skip_blank_lines=False
+
+            df = read_csv_bytes(
+                sample_path.read_bytes()
             )
 
-            df.columns = df.columns.astype(str).str.strip()
-
-            st.success("Sample dataset loaded successfully!")
+            st.success(
+                "Sample dataset loaded successfully!"
+            )
 
         except Exception as e:
-            st.error(f"Sample loading failed: {e}")
+
+            st.error(
+                f"Sample loading failed: {e}"
+            )
 
     else:
-        st.error("sample_gaps.csv not found.")
+
+        st.error(
+            "sample_gaps.csv not found."
+        )
 
 
 # --------------------------------------------------
@@ -331,19 +445,11 @@ elif use_sample:
 
 if df is not None:
 
-    if len(df) > MAX_ROWS:
-
-        st.error(
-            f"Your dataset has more than {MAX_ROWS} rows. "
-            "Please upload a smaller dataset."
-        )
-
-        st.stop()
-
     st.subheader("Dataset Preview")
 
     st.write(
-        f"Rows: {len(df)} | Columns: {len(df.columns)}"
+        f"Rows: {len(df):,} | "
+        f"Columns: {len(df.columns)}"
     )
 
     st.dataframe(
@@ -354,17 +460,16 @@ if df is not None:
 
 
 # --------------------------------------------------
-# 8. AUTOMATIC MODEL COMPATIBILITY
-# --------------------------------------------------
-# --------------------------------------------------
-# 8A. AUTOMATIC DATASET DETECTION
+# 8. AUTOMATIC DATASET DETECTION
 # --------------------------------------------------
 
 st.subheader("Dataset Identification")
 
 if df is not None:
 
-    dataset_info = detect_dataset(df.columns)
+    dataset_info = detect_dataset(
+        df.columns
+    )
 
     if dataset_info["detected"]:
 
@@ -372,7 +477,9 @@ if df is not None:
             f"Detected Dataset: {dataset_info['name']}"
         )
 
-        st.caption(dataset_info["description"])
+        st.caption(
+            dataset_info["description"]
+        )
 
     else:
 
@@ -381,7 +488,9 @@ if df is not None:
             "A custom dataset adapter may be required."
         )
 
-        st.caption(dataset_info["description"])
+        st.caption(
+            dataset_info["description"]
+        )
 
 else:
 
@@ -389,13 +498,21 @@ else:
         "Upload a CSV file to identify its dataset format."
     )
 
+
 st.divider()
+
+
+# --------------------------------------------------
+# 9. MODEL COMPATIBILITY
+# --------------------------------------------------
 
 st.header("2. Model Detection")
 
 if df is not None:
 
-    compatible_models = find_compatible_models(df.columns)
+    compatible_models = find_compatible_models(
+        df.columns
+    )
 
 else:
 
@@ -421,6 +538,7 @@ model_names = [
     for model in compatible_models
 ]
 
+
 selected_model_name = st.selectbox(
     "Select Trained Model",
     model_names,
@@ -434,8 +552,6 @@ selected_entry = next(
 )
 
 
-# Get selected checkpoint components
-
 codec = selected_entry["codec"]
 den = selected_entry["den"]
 ref = selected_entry["ref"]
@@ -447,9 +563,13 @@ st.success(
     f"Compatible model detected: {selected_model_name}"
 )
 
-st.write("Required dataset columns:")
+st.write(
+    "Required dataset columns:"
+)
 
-st.code(", ".join(required_columns))
+st.code(
+    ", ".join(required_columns)
+)
 
 
 if ref is None:
@@ -462,7 +582,7 @@ if ref is None:
 
 
 # --------------------------------------------------
-# 9. DATASET VALIDATION
+# 10. DATASET VALIDATION
 # --------------------------------------------------
 
 dataset_valid = False
@@ -475,16 +595,20 @@ if df is not None:
     )
 
     if not dataset_valid:
-        st.error(validation_message)
+
+        st.error(
+            validation_message
+        )
 
     else:
+
         st.success(
             "Dataset columns are compatible with the selected model."
         )
 
 
 # --------------------------------------------------
-# 10. RECONSTRUCTION SETTINGS
+# 11. RECONSTRUCTION SETTINGS
 # --------------------------------------------------
 
 st.divider()
@@ -492,10 +616,15 @@ st.divider()
 st.header("3. Reconstruction Settings")
 
 
-model_options = ["Diffusion Model"]
+model_options = [
+    "Diffusion Model"
+]
 
 if ref is not None:
-    model_options.append("Hybrid GAN + Diffusion Model")
+
+    model_options.append(
+        "Hybrid GAN + Diffusion Model"
+    )
 
 
 selected_architecture = st.selectbox(
@@ -521,7 +650,6 @@ st.caption(
     "It does not select the number of different models."
 )
 
-
 st.caption(
     f"Selected checkpoint: {selected_model_name}"
 )
@@ -530,19 +658,22 @@ st.caption(
 run_reconstruction = st.button(
     "Fill Missing Log Values",
     use_container_width=True,
-    disabled=(df is None or not dataset_valid)
+    disabled=(
+        df is None or not dataset_valid
+    )
 )
 
 
 # --------------------------------------------------
-# 11. RUN RECONSTRUCTION
+# 12. RUN RECONSTRUCTION
 # --------------------------------------------------
 
 if run_reconstruction:
 
     selected_ref = (
         ref
-        if selected_architecture == "Hybrid GAN + Diffusion Model"
+        if selected_architecture
+        == "Hybrid GAN + Diffusion Model"
         else None
     )
 
@@ -585,7 +716,8 @@ if run_reconstruction:
         st.session_state["main_samples"] = samples
 
         st.session_state["main_input_name"] = (
-            uploaded.name if uploaded is not None
+            uploaded.name
+            if uploaded is not None
             else "Sample dataset"
         )
 
@@ -595,11 +727,13 @@ if run_reconstruction:
 
     except Exception as e:
 
-        st.error(f"Reconstruction failed: {e}")
+        st.error(
+            f"Reconstruction failed: {e}"
+        )
 
 
 # --------------------------------------------------
-# 12. DISPLAY RECONSTRUCTION RESULTS
+# 13. DISPLAY RECONSTRUCTION RESULTS
 # --------------------------------------------------
 
 if "main_result" in st.session_state:
@@ -608,8 +742,9 @@ if "main_result" in st.session_state:
 
     st.divider()
 
-    st.header("4. Reconstruction Results")
-
+    st.header(
+        "4. Reconstruction Results"
+    )
 
     synthetic_count = (
         int(result["synthetic"].sum())
@@ -617,21 +752,20 @@ if "main_result" in st.session_state:
         else 0
     )
 
-
     metric1, metric2, metric3 = st.columns(3)
 
     with metric1:
 
         st.metric(
             "Total Rows",
-            len(result)
+            f"{len(result):,}"
         )
 
     with metric2:
 
         st.metric(
             "Reconstructed Rows",
-            synthetic_count
+            f"{synthetic_count:,}"
         )
 
     with metric3:
@@ -641,7 +775,6 @@ if "main_result" in st.session_state:
             st.session_state["main_architecture"]
         )
 
-
     st.caption(
         f"Checkpoint: {st.session_state['main_model']}"
     )
@@ -650,15 +783,15 @@ if "main_result" in st.session_state:
         f"Samples averaged: {st.session_state['main_samples']}"
     )
 
-
-    st.subheader("Completed Cybersecurity Logs")
+    st.subheader(
+        "Completed Cybersecurity Logs"
+    )
 
     st.dataframe(
         result.head(500),
         use_container_width=True,
         height=350
     )
-
 
     if "synthetic" in result.columns:
 
@@ -667,11 +800,9 @@ if "main_result" in st.session_state:
             "missing values were reconstructed."
         )
 
-
     output = result.to_csv(
         index=False
     ).encode("utf-8")
-
 
     st.download_button(
         label="Download Reconstructed CSV",
@@ -683,12 +814,14 @@ if "main_result" in st.session_state:
 
 
 # --------------------------------------------------
-# 13. ARTIFICIAL MASKING EVALUATION
+# 14. ARTIFICIAL MASKING EVALUATION
 # --------------------------------------------------
 
 st.divider()
 
-st.header("5. Model Evaluation")
+st.header(
+    "5. Model Evaluation"
+)
 
 st.markdown(
     """
@@ -699,11 +832,16 @@ st.markdown(
     """
 )
 
-
 st.warning(
     "Use a dataset with complete values in all required model "
     "columns. A dataset that already contains missing values "
     "cannot be used as complete ground truth."
+)
+
+st.info(
+    f"Evaluation is limited to {MAX_EVALUATION_ROWS:,} rows "
+    "per run to control computation time. "
+    "This does not restrict the main reconstruction feature."
 )
 
 
@@ -747,22 +885,39 @@ evaluate_button = st.button(
 
 
 # --------------------------------------------------
-# 14. EVALUATION PROCESS
+# 15. EVALUATION PROCESS
 # --------------------------------------------------
 
 if evaluate_button:
 
     try:
 
+        eval_size_valid, eval_size_message = (
+            check_upload_size(eval_file.size)
+        )
+
+        if not eval_size_valid:
+
+            st.error(
+                eval_size_message
+            )
+
+            st.stop()
+
+
         original_df = read_csv_bytes(
             eval_file.getvalue()
         )
 
 
-        if len(original_df) > MAX_ROWS:
+        if len(original_df) > MAX_EVALUATION_ROWS:
 
             st.error(
-                f"Evaluation is limited to {MAX_ROWS} rows."
+                f"Evaluation dataset has {len(original_df):,} rows. "
+                f"The evaluation limit is "
+                f"{MAX_EVALUATION_ROWS:,} rows. "
+                "You can still use the main reconstruction feature "
+                "for larger datasets."
             )
 
             st.stop()
@@ -796,7 +951,8 @@ if evaluate_button:
 
 
         evaluation_fields = (
-            categorical_columns + numerical_columns
+            categorical_columns
+            + numerical_columns
         )
 
 
@@ -815,7 +971,10 @@ if evaluate_button:
 
         number_to_hide = max(
             1,
-            int(len(original_df) * mask_percent / 100)
+            int(
+                len(original_df)
+                * mask_percent / 100
+            )
         )
 
 
@@ -840,11 +999,11 @@ if evaluate_button:
 
 
         st.info(
-            f"{number_to_hide} rows selected for artificial masking."
+            f"{number_to_hide:,} rows selected for artificial masking."
         )
 
 
-        # Prepare architectures for selected checkpoint
+        # Prepare architectures
 
         models_to_test = [
             ("Diffusion Model", None)
@@ -854,7 +1013,10 @@ if evaluate_button:
         if ref is not None:
 
             models_to_test.append(
-                ("Hybrid GAN + Diffusion Model", ref)
+                (
+                    "Hybrid GAN + Diffusion Model",
+                    ref
+                )
             )
 
 
@@ -953,19 +1115,16 @@ if evaluate_button:
                     .str.strip()
                 )
 
-
                 predicted = (
                     reconstructed.loc[hidden_indices, col]
                     .astype("string")
                     .str.strip()
                 )
 
-
                 valid_values = (
                     actual.notna()
                     & predicted.notna()
                 )
-
 
                 if valid_values.sum() > 0:
 
@@ -973,7 +1132,6 @@ if evaluate_button:
                         actual[valid_values]
                         == predicted[valid_values]
                     ).mean()
-
 
                     detailed_results.append({
 
@@ -999,18 +1157,15 @@ if evaluate_button:
                     errors="coerce"
                 )
 
-
                 predicted = pd.to_numeric(
                     reconstructed.loc[hidden_indices, col],
                     errors="coerce"
                 )
 
-
                 valid_values = (
                     np.isfinite(actual)
                     & np.isfinite(predicted)
                 )
-
 
                 if valid_values.sum() > 0:
 
@@ -1018,7 +1173,6 @@ if evaluate_button:
                         actual[valid_values]
                         - predicted[valid_values]
                     )
-
 
                     detailed_results.append({
 
@@ -1036,7 +1190,6 @@ if evaluate_button:
 
                     })
 
-
                     detailed_results.append({
 
                         "Checkpoint": selected_model_name,
@@ -1048,7 +1201,9 @@ if evaluate_button:
                         "Metric": "RMSE",
 
                         "Value": float(
-                            np.sqrt(np.mean(errors ** 2))
+                            np.sqrt(
+                                np.mean(errors ** 2)
+                            )
                         )
 
                     })
@@ -1076,11 +1231,9 @@ if evaluate_button:
             evaluation_summary
         )
 
-
         details_df = pd.DataFrame(
             detailed_results
         )
-
 
         combined_output = pd.concat(
             evaluation_outputs,
@@ -1088,11 +1241,17 @@ if evaluate_button:
         )
 
 
-        st.session_state["evaluation_summary"] = summary_df
+        st.session_state["evaluation_summary"] = (
+            summary_df
+        )
 
-        st.session_state["evaluation_details"] = details_df
+        st.session_state["evaluation_details"] = (
+            details_df
+        )
 
-        st.session_state["evaluation_output"] = combined_output
+        st.session_state["evaluation_output"] = (
+            combined_output
+        )
 
 
         st.success(
@@ -1108,24 +1267,25 @@ if evaluate_button:
 
 
 # --------------------------------------------------
-# 15. DISPLAY EVALUATION RESULTS
+# 16. DISPLAY EVALUATION RESULTS
 # --------------------------------------------------
 
 if "evaluation_summary" in st.session_state:
 
     st.divider()
 
-    st.subheader("Evaluation Summary")
+    st.subheader(
+        "Evaluation Summary"
+    )
 
-
-    summary_df = st.session_state["evaluation_summary"]
-
+    summary_df = (
+        st.session_state["evaluation_summary"]
+    )
 
     st.dataframe(
         summary_df,
         use_container_width=True
     )
-
 
     st.caption(
         "Higher categorical accuracy is better. "
@@ -1134,12 +1294,13 @@ if "evaluation_summary" in st.session_state:
         "original units."
     )
 
+    st.subheader(
+        "Detailed Feature-Level Results"
+    )
 
-    st.subheader("Detailed Feature-Level Results")
-
-
-    details_df = st.session_state["evaluation_details"]
-
+    details_df = (
+        st.session_state["evaluation_details"]
+    )
 
     if not details_df.empty:
 
@@ -1154,16 +1315,15 @@ if "evaluation_summary" in st.session_state:
             "No detailed feature metrics were available."
         )
 
-
-    st.subheader("Download Evaluation Results")
-
+    st.subheader(
+        "Download Evaluation Results"
+    )
 
     evaluation_csv = (
         st.session_state["evaluation_output"]
         .to_csv(index=False)
         .encode("utf-8")
     )
-
 
     st.download_button(
         label="Download Evaluation CSV",
@@ -1175,11 +1335,10 @@ if "evaluation_summary" in st.session_state:
 
 
 # --------------------------------------------------
-# 16. FOOTER
+# 17. FOOTER
 # --------------------------------------------------
 
 st.divider()
-
 
 st.markdown(
     """
